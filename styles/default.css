@@ -75,7 +75,7 @@ form.managelabels > .stripe tfoot {
 	animation-duration: 0.2s;
 }
 
-img.custom-cover.nsfw:not(.noblur){
+img.custom-cover.nsfw.nothover:not(.noblur){
 	filter: blur(8px);
 }
 
