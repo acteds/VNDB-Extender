@@ -8,14 +8,123 @@ class VnAssetsController {
 		this.busy = false;
 		this.retryQueue = [];
 		this.retryCallback = [];
+		this.kanaCache = {};
 	}
 	
 	/// ------------------------------------------
 	/// Downloads a vn's assets with the given ID.
 	/// ------------------------------------------
-	loadAssets(id, callback) {
-		this.downloadPage(id, callback);
-	}
+    loadAssets(id, callback) {
+        if (Object.prototype.hasOwnProperty.call(this.kanaCache, id)) {
+            const info = this.kanaCache[id];
+            const data = { id: id, callback: callback, sender: this, cached: false };
+            setTimeout(() => {
+                if (info) {
+                    this.parseKanaInfo(info, data);
+                    if (callback !== null && typeof(callback) !== "undefined")
+                        callback(data);
+                } else {
+                    this.downloadPage(id, callback);
+                }
+            }, 0);
+            return;
+        }
+        this.downloadPage(id, callback);
+    }
+
+    prefetch(ids, callback) {
+        const uniqueIds = Array.from(new Set(ids.map((id) => String(id))));
+        const chunks = [];
+        for (let i = 0; i < uniqueIds.length; i += 100)
+            chunks.push(uniqueIds.slice(i, i + 100));
+
+        const fetchChunk = (chunk) => {
+            if (chunk.length === 0)
+                return Promise.resolve();
+            const filters = chunk.length === 1
+                ? ["id", "=", "v" + chunk[0]]
+                : ["or"].concat(chunk.map((id) => ["id", "=", "v" + id]));
+            return fetch("https://api.vndb.org/kana/vn", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                    filters: filters,
+                    fields: "id,title,alttitle,image.url,image.sexual,description,length,developers.name",
+                    results: 100
+                })
+            }).then((response) => {
+                if (!response.ok)
+                    throw new Error("VNDB API " + response.status);
+                return response.json();
+            }).then((payload) => {
+                const byId = {};
+                (payload.results || []).forEach((item) => {
+                    byId[String(item.id).replace(/^v/, "")] = item;
+                });
+                chunk.forEach((id) => {
+                    this.kanaCache[id] = Object.prototype.hasOwnProperty.call(byId, id) ? byId[id] : null;
+                });
+            }).catch(() => {
+                chunk.forEach((id) => { this.kanaCache[id] = null; });
+            });
+        };
+
+        let chain = Promise.resolve();
+        chunks.forEach((chunk) => {
+            chain = chain.then(() => fetchChunk(chunk));
+        });
+        chain.then(() => {
+            if (callback !== null && typeof(callback) !== "undefined")
+                callback();
+        });
+    }
+
+    parseKanaInfo(info, data) {
+        const id = data.id;
+        try {
+            const coverURL = info.image && info.image.url ? info.image.url : "";
+            data.sender.applyCoverURL(coverURL, id);
+            data.nsfw = !!(info.image && info.image.sexual >= 1);
+        } catch(ex) {
+            data.sender.applyCoverURL("", id);
+        }
+
+        try {
+            const description = info.description == null || info.description.length === 0
+                ? "Description unavailable."
+                : info.description;
+            data.sender.applyDescription(description, id);
+        } catch(ex) {
+            data.sender.applyDescription("Description unavailable.", id);
+        }
+
+        try {
+            const publisher = info.developers && info.developers.length > 0 && info.developers[0].name
+                ? info.developers[0].name
+                : "Developer unavailable.";
+            data.sender.applyPublisher(publisher, id);
+        } catch(ex) {
+            data.sender.applyPublisher("Developer unavailable.", id);
+        }
+
+        try {
+            data.sender.applyTlStatus("Translation status unavailable.", id);
+        } catch(ex) {}
+
+        try {
+            let length = "Length unknown.";
+            switch (info.length) {
+                case 1: length = "Very Short"; break;
+                case 2: length = "Short"; break;
+                case 3: length = "Medium"; break;
+                case 4: length = "Long"; break;
+                case 5: length = "Very Long"; break;
+            }
+            data.sender.applyLength(length, id);
+        } catch(ex) {
+            data.sender.applyLength("Length unknown.", id);
+        }
+    }
 
 	retry(id, callback) {
 		this.retryQueue.push(id);
@@ -65,93 +174,120 @@ class VnAssetsController {
 	/// Loading the page is better than using the API, because the data usage for just the HTML is minimal
 	/// and there is no request limit for this method.
 	/// --------------------------------------------------------------------------------------------------
-	downloadPage(id, callback) {
-		let data = {
-			id: id,
-			callback: callback,
-			sender: this,
-			cached: false
-		};
-		var AsyncMode = false;
-		var QueryBase = "select * from (vn as v join ((select id as image, c_sexual_avg, c_sexual_stddev from images union all select null as image, 0 as c_sexual_avg, 0 as c_sexual_stddev) ) as img on img.image = v.image or img.image is null) where v.id = 'vVNID' LIMIT 1";
-		// Try to get it from storage first, else retrieve it.
-		this.storage.get("vnext-page-" + id, (page) => {
-			if(page != null && typeof page === "string" && page.length > 0) {
-				data.cached = true;
-				this.parsePage(page, data);
-				if (callback != null) callback(data);
-			} else if (page != null && typeof(page.title) != "undefined") {
-				data.cached = true;
-				this.parseInfo(page, data).then((x) => { if (callback != null) callback(data); });
-				AsyncMode = true;
-			} else if (Query.Loaded) {
-				Helper.Do(QueryBase.replace("VNID", id)).then((x) => {
-					this.onPageLoaded(x, data);
-				}); 
-			} else {
-				this.http.get("https://vndb.org/v" + id, this.onPageLoaded, data);
-			}
-		}, (err) => {
-			if (Query.Loaded) {
-				Helper.Do(QueryBase.replace("VNID", id)).then((x) => {
-					this.onPageLoaded(x, data);
-				}); 
-			} else 
-				this.http.get("https://vndb.org/v" + id, this.onPageLoaded, data);
-		});
-		return AsyncMode;
-	}
+    downloadPage(id, callback) {
+        let data = {
+            id: id,
+            callback: callback,
+            sender: this,
+            cached: false
+        };
+        var AsyncMode = false;
+        var QueryBase = "select * from (vn as v join ((select id as image, c_sexual_avg, c_sexual_stddev from images union all select null as image, 0 as c_sexual_avg, 0 as c_sexual_stddev) ) as img on img.image = v.image or img.image is null) where v.id = 'vVNID' LIMIT 1";
+        // Try to get it from storage first, else retrieve it.
+        this.storage.get("vnext-page-" + id, (page) => {
+            if(page != null && typeof page === "string" && page.length > 0) {
+                data.cached = true;
+                let valid = false;
+                try {
+                    valid = this.parsePage(page, data);
+                } catch(ex) {
+                    this.applyUnavailable(id);
+                }
+                if (!valid)
+                    this.storage.set("vnext-page-" + id, null);
+                if (callback != null) callback(data);
+            } else if (page != null && typeof(page.title) != "undefined") {
+                data.cached = true;
+                this.parseInfo(page, data).catch(() => {
+                    this.applyUnavailable(id);
+                }).then(() => {
+                    if (callback != null) callback(data);
+                });
+                AsyncMode = true;
+            } else {
+                this.requestAssetPage(id, data, QueryBase);
+            }
+        }, (err) => {
+            this.requestAssetPage(id, data, QueryBase);
+        });
+        return AsyncMode;
+    }
 
-	isValidPage(page) {
-		if (typeof(page) !== "string")
-			return false;
+    requestAssetPage(id, data, queryBase) {
+        let fallback = () => {
+            this.http.get("https://vndb.org/v" + id, this.onPageLoaded, data);
+        };
+        if (Query.Loaded && typeof Helper !== "undefined" && Helper) {
+            Helper.Do(queryBase.replace("VNID", id)).then((x) => {
+                this.onPageLoaded(x, data);
+            }).catch(() => {
+                Query.Loaded = false;
+                Helper = null;
+                fallback();
+            });
+        } else {
+            fallback();
+        }
+    }
 
-		// Server sometimes gets overloaded and returns these possible titles
-		const ERROR_MESSAGES = [
-			"503 Service Temporarily Unavailable",
-			"429 Too Many Requests"
-		];
+    isValidPage(page) {
+        if (typeof(page) !== "string")
+            return false;
 
-		let foundError = false;
+        const ERROR_MESSAGES = [
+            "503 Service Temporarily Unavailable",
+            "429 Too Many Requests"
+        ];
+        for (let errorMessage of ERROR_MESSAGES) {
+            if (page.indexOf(errorMessage) > -1)
+                return false;
+        }
 
-		for(let errorMessage of ERROR_MESSAGES) {
-			if(page.indexOf(errorMessage) > -1) {
-				foundError = true;
-				break;
-			}
-		}
+        return page.indexOf("<h2>Description</h2>") > -1
+            || page.indexOf("Item deleted") > -1
+            || page.indexOf('property="og:image"') > -1
+            || page.indexOf("property='og:image'") > -1;
+    }
 
-		if(!foundError) {
-			return page.indexOf("<h2>Description</h2>") > -1; // Surely any valid page would have this element
-		} else {
-			return false;
-		}
-	}
+    onPageLoaded(page, data) {
+        if (data.cached)
+            return;
 
-	onPageLoaded(page, data) {
-		if(!data.sender.isValidPage(page) && (typeof(page.length) == "undefined")) {
-			data.sender.retry(data.id, data.callback);
-		} else {
-			if (!data.cached) {
-				VnAssetsController.Sleep(100)(data).then((data) => {
-					if (Query.Loaded && typeof(page) !== "string") {
-						data.sender.parseInfo(page[0], data).then((x) => { 
-							data.sender.storePage(data.id, x);
-							
-							if (data.callback !== null && typeof(data.callback) != 'undefined')
-								data.callback(data); 
-						});
-						return;
-					}
-					data.sender.parsePage(page, data);
-					data.sender.storePage(data.id, page);
+        VnAssetsController.Sleep(100)(data).then((data) => {
+            const finish = () => {
+                if (data.callback !== null && typeof(data.callback) !== "undefined")
+                    data.callback(data);
+            };
 
-					if (data.callback !== null && typeof(data.callback) != 'undefined')
-						data.callback(data);
-				});
-			}
-		}
-	}
+            if (Query.Loaded && typeof(page) !== "string") {
+                const info = Array.isArray(page) ? page[0] : page;
+                if (info) {
+                    data.sender.parseInfo(info, data).then((x) => {
+                        data.sender.storePage(data.id, x);
+                        finish();
+                    }).catch(() => {
+                        data.sender.applyUnavailable(data.id);
+                        data.sender.storage.set("vnext-page-" + data.id, null);
+                        finish();
+                    });
+                } else {
+                    data.sender.applyUnavailable(data.id);
+                    data.sender.storage.set("vnext-page-" + data.id, null);
+                    finish();
+                }
+                return;
+            }
+
+            let valid = false;
+            try {
+                valid = data.sender.parsePage(page, data);
+            } catch(ex) {
+                data.sender.applyUnavailable(data.id);
+            }
+            data.sender.storePage(data.id, valid ? page : null);
+            finish();
+        });
+    }
 	
 	static Sleep(ms) {
   		return function(x) {
@@ -168,55 +304,55 @@ class VnAssetsController {
 	/// an unpredictable page, we have to make sure the whole algorithm doesn't
 	/// break from one bug.
 	/// -----------------------------------------------------------------------
-	parsePage(page, data) {
+    parsePage(page, data) {
+        if (!this.isValidPage(page)) {
+            this.applyUnavailable(data.id);
+            return false;
+        }
 
-		// Make sure we don't have any invalid pages in our storage
-		if(!this.isValidPage(page)) {
-			this.storage.set("vnext-page-" + data.id, null);
-			data.sender.retry(data.id);
-		} else {
-			// Cover image
-			try {
-				let coverURL = data.sender.getCoverURLFromPage(page);
-				data.sender.applyCoverURL(coverURL, data.id);
-				data.nsfw = page.indexOf("imghover--warning") > 0;
-			} catch(ex) {
-				data.sender.applyCoverURL("", data.id);
-			}
-			
-			// Description
-			try {
-				let description = data.sender.getDescriptionFromPage(page);
-				data.sender.applyDescription(description, data.id);
-			} catch(ex) {
-				data.sender.applyDescription("Description unavailable.", data.id);
-			}
-			
-			// Publisher/developer
-			try {
-				let publisher = data.sender.getPublisherFromPage(page);
-				data.sender.applyPublisher(publisher, data.id);
-			} catch(ex) {
-				data.sender.applyPublisher("Developer unavailable.", data.id);
-			}
-			
-			// Translation status
-			try {
-				let tlStatus = data.sender.getTlStatusFromPage(page);
-				data.sender.applyTlStatus(tlStatus, data.id);
-			} catch(ex) {
-				data.sender.applyTlStatus("Translation status unavailable.", data.id);
-			}
-			
-			// Length
-			try {
-				let length = data.sender.getLengthFromPage(page);
-				data.sender.applyLength(length, data.id);
-			} catch(ex) {
-				data.sender.applyLength("Length unknown.", data.id);
-			}
-		}
-	}
+        // Cover image
+        try {
+            let coverURL = data.sender.getCoverURLFromPage(page);
+            data.sender.applyCoverURL(coverURL, data.id);
+            data.nsfw = page.indexOf("imghover--warning") > 0;
+        } catch(ex) {
+            data.sender.applyCoverURL("", data.id);
+        }
+
+        // Description
+        try {
+            let description = data.sender.getDescriptionFromPage(page);
+            data.sender.applyDescription(description, data.id);
+        } catch(ex) {
+            data.sender.applyDescription("Description unavailable.", data.id);
+        }
+
+        // Publisher/developer
+        try {
+            let publisher = data.sender.getPublisherFromPage(page);
+            data.sender.applyPublisher(publisher, data.id);
+        } catch(ex) {
+            data.sender.applyPublisher("Developer unavailable.", data.id);
+        }
+
+        // Translation status
+        try {
+            let tlStatus = data.sender.getTlStatusFromPage(page);
+            data.sender.applyTlStatus(tlStatus, data.id);
+        } catch(ex) {
+            data.sender.applyTlStatus("Translation status unavailable.", data.id);
+        }
+
+        // Length
+        try {
+            let length = data.sender.getLengthFromPage(page);
+            data.sender.applyLength(length, data.id);
+        } catch(ex) {
+            data.sender.applyLength("Length unknown.", data.id);
+        }
+
+        return true;
+    }
 
 	/// -----------------------------------------------------------------------
 	/// Called when a VN page in HTML form is successfully retrieved.
@@ -384,31 +520,53 @@ class VnAssetsController {
 	/// ----------------------------------
 	/// Extracts a VN image from its page.
 	/// ----------------------------------
-	getCoverURLFromPage(page) {
-		let elementWithImage = page.substring(page.indexOf("<div class=\"vnimg\">"), page.length);
-		if (elementWithImage.indexOf("No image uploaded yet") >= 0)
-			return "";
-		return elementWithImage.substring(elementWithImage.indexOf("<img src=\"") + 10, elementWithImage.indexOf("\" width"));
-	}
+    getCoverURLFromPage(page) {
+        let coverURL = "";
+        let elementStart = page.indexOf('<div class="vnimg">');
+        if (elementStart > -1) {
+            let elementWithImage = page.substring(elementStart, page.length);
+            if (elementWithImage.indexOf("No image uploaded yet") >= 0)
+                return "";
+            let srcStart = elementWithImage.indexOf('<img src="');
+            let widthStart = srcStart > -1 ? elementWithImage.indexOf('" width', srcStart + 10) : -1;
+            if (srcStart > -1 && widthStart > -1)
+                coverURL = elementWithImage.substring(srcStart + 10, widthStart);
+        }
+
+        if (coverURL.length === 0) {
+            let ogImage = page.match(/<meta[^>]+property=["']og:image["'][^>]+content=["']([^"']+)["']/i);
+            if (!ogImage)
+                ogImage = page.match(/<meta[^>]+content=["']([^"']+)["'][^>]+property=["']og:image["']/i);
+            if (ogImage)
+                coverURL = ogImage[1];
+        }
+        return coverURL;
+    }
 	
 	/// ----------------------------------------
 	/// Extracts a VN description from its page.
 	/// ----------------------------------------
-	getDescriptionFromPage(page) {
-		let descriptionLabelIndex = page.indexOf("<td class=\"vndesc\"");
-		if(descriptionLabelIndex > -1) {
-			let elementWithDesc = page.substring(descriptionLabelIndex, page.length);
-			let description = elementWithDesc.substring(elementWithDesc.indexOf("<p>") + 3, elementWithDesc.indexOf("</p>"));
-			
-			if(description == "-") {
-				return "Description unavailable.";
-			} else {
-				return description;
-			}
-		} else {
-			return "Description unavailable.";
-		}
-	}
+    getDescriptionFromPage(page) {
+        let descriptionLabelIndex = page.indexOf('<td class="vndesc"');
+        if (descriptionLabelIndex > -1) {
+            let elementWithDesc = page.substring(descriptionLabelIndex, page.length);
+            let pStart = elementWithDesc.indexOf("<p>");
+            let pEnd = pStart > -1 ? elementWithDesc.indexOf("</p>", pStart + 3) : -1;
+            if (pStart > -1 && pEnd > -1) {
+                let description = elementWithDesc.substring(pStart + 3, pEnd);
+                if (description == "-")
+                    return "Description unavailable.";
+                return description;
+            }
+        }
+
+        let ogDescription = page.match(/<meta[^>]+property=["']og:description["'][^>]+content=["']([^"']*)["']/i);
+        if (!ogDescription)
+            ogDescription = page.match(/<meta[^>]+content=["']([^"']*)["'][^>]+property=["']og:description["']/i);
+        if (ogDescription)
+            return this.decodeString(ogDescription[1]);
+        return "Description unavailable.";
+    }
 	
 	/// --------------------------------------
 	/// Extracts a VN publisher from its page.
@@ -489,20 +647,34 @@ class VnAssetsController {
 	/// -----------------------------------
 	/// Extracts a VN length from its page.
 	/// -----------------------------------
-	getLengthFromPage(page) {
-		let elementWithLength = page.substring(page.indexOf("<td>Length</td>") + 15, page.length);
-		let length = elementWithLength.substring(elementWithLength.indexOf("<td>") + 4, elementWithLength.indexOf("</td>"));
-		
-		if(length.indexOf("<") > -1 && length.indexOf(">") > -1) {
-			return "Length unknown.";
-		} else {
-			return length;
-		}
-	}
+    getLengthFromPage(page) {
+        let labelIndex = page.indexOf("<td>Length</td>");
+        if (labelIndex < 0)
+            return "Length unknown.";
+
+        let elementWithLength = page.substring(labelIndex + 15, page.length);
+        let valueStart = elementWithLength.indexOf("<td>");
+        let valueEnd = valueStart > -1 ? elementWithLength.indexOf("</td>", valueStart + 4) : -1;
+        if (valueStart < 0 || valueEnd < 0)
+            return "Length unknown.";
+
+        let length = elementWithLength.substring(valueStart + 4, valueEnd);
+        if (length.indexOf("<") > -1 && length.indexOf(">") > -1)
+            return "Length unknown.";
+        return length;
+    }
 	
 	/// -------------------------------------------------------
 	/// Applies the cover URL to the correct entry on the page.
 	/// -------------------------------------------------------
+    applyUnavailable(id) {
+        try { this.applyCoverURL("", id); } catch(ex) {}
+        try { this.applyDescription("Description unavailable.", id); } catch(ex) {}
+        try { this.applyPublisher("Developer unavailable.", id); } catch(ex) {}
+        try { this.applyTlStatus("Translation status unavailable.", id); } catch(ex) {}
+        try { this.applyLength("Length unknown.", id); } catch(ex) {}
+    }
+
 	applyCoverURL(url, id) {
 		//document.getElementById("Vnext-" + id).style.backgroundImage = "url('" + url + "')";
 		document.getElementById("Vnext-" + id).setAttribute("data-src", url);

@@ -22,9 +22,9 @@ class HttpController {
 				}
 				req.onreadystatechange =  function() {
 					if (req.status == 429 && !nocache){
-						setTimeout(1000, function(){
+						setTimeout(function(){
 							(new HttpController()).get(url + "?_=" + new Date().getTime(), callback, parameters, true);
-						});
+						}, 1000);
 						return;
 					}
 					if (req.readyState == 4) {
@@ -37,7 +37,7 @@ class HttpController {
 			}
 		} catch (ex) {
 			if (!nocache)
-				return get(url, callback, parameters, true);
+				return this.get(url, callback, parameters, true);
 			throw ex;
 		}
 	}

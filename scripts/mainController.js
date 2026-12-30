@@ -81,11 +81,18 @@ class MainController {
         }
     }
 
-    disableList(scope){    
+    disableList(scope){
         scope.builder.buildPreferences(scope.onPreferenceChanged, scope);
         scope.executePreferencesDynamic();
         scope.executePreferencesStaticVisually();
-        this.getMainbox().getElementsByTagName("table")[0].classList.add("show");
+        let mainbox = this.getMainbox();
+        let table = mainbox.getElementsByTagName('table')[0];
+        if (table) {
+            table.classList.add('show');
+            table.style.display = '';
+            if (table.tBodies[0])
+                table.tBodies[0].style.display = 'table-row-group';
+        }
     }
 
     /// ------------------------------------------
@@ -316,76 +323,104 @@ class MainController {
             if (scope.isValidVNRow(entries[i])) {
                 // Gather all the data we need about the 
 				let vn = {};
-				
+
+				let titleCell = entries[i].getElementsByClassName("tc_title")[0];
+				let titleAnchor = titleCell ? titleCell.getElementsByTagName("a")[0] : null;
+				if (titleAnchor == null)
+					continue;
+
+				let visibleTitle = (titleAnchor.innerText || "").trim();
+				let alternateTitle = (titleAnchor.title || "").trim();
+				let isOriginalJapanese = (titleAnchor.lang || "").toLowerCase().startsWith("ja");
+				if (isOriginalJapanese && alternateTitle.length > 0) {
+					vn.englishTitle = alternateTitle;
+					vn.japaneseTitle = visibleTitle.length > 0 ? visibleTitle : null;
+				} else {
+					vn.englishTitle = visibleTitle.length > 0 ? visibleTitle : (alternateTitle.length > 0 ? alternateTitle : null);
+					vn.japaneseTitle = alternateTitle.length > 0 && alternateTitle !== visibleTitle ? alternateTitle : null;
+				}
+
 				try {
-					vn.englishTitle = entries[i].getElementsByClassName("tc_title")[0].getElementsByTagName("a")[0].innerText;
-				} catch { vn.englishTitle = null; }
-				
-				try {
-					vn.japaneseTitle = entries[i].getElementsByClassName("tc_title")[0].getElementsByTagName("a")[0].title;
-				} catch { vn.japaneseTitle = null; }
-				
-				try {
-					 var labels = entries[i].getElementsByClassName("tc_labels")[0];
-					 labels.getElementsByTagName('i')[0].remove();
-					 vn.status = labels.getElementsByTagName("a")[0].innerText;
+					let labels = entries[i].getElementsByClassName("tc_labels")[0];
+					if (labels) {
+						let labelTexts = Array.from(labels.querySelectorAll("button, a")).map((label) => {
+							let title = (label.title || "").trim();
+							let text = (label.innerText || "").trim();
+							return title || text;
+						}).filter((text) => text.length > 0);
+						vn.status = labelTexts.length > 0 ? labelTexts.join(", ") : null;
+					} else {
+						vn.status = null;
+					}
 				} catch { vn.status = null; }
-				
+
 				try {
-					vn.releases = entries[i].getElementsByClassName("tc1")[0].lastChild.firstChild.innerText;
+					let releaseCell = entries[i].getElementsByClassName("tc_rel")[0];
+					if (releaseCell) {
+						vn.releases = releaseCell.innerText.trim() || null;
+					} else {
+						vn.releases = entries[i].getElementsByClassName("tc1")[0].lastChild.firstChild.innerText;
+					}
 				} catch { vn.releases = null; }
-				
+
 				try {
-					vn.castDate = entries[i].getElementsByClassName("tc_voted")[0].innerText.split('-').join('/');
-					// On our own list, the cast date takes some more effort to cut out
-					if (vn.castDate.indexOf("<input") > -1) 
-						vn.castDate = vn.castDate.substring(vn.castDate.indexOf("\">") + 2, vn.castDate.length);	
-					if (vn.castDate == "/")
-						vn.castDate = null;
+					let votedCell = entries[i].getElementsByClassName("tc_voted")[0];
+					let votedText = votedCell ? votedCell.innerText.trim() : "";
+					vn.castDate = votedText.length > 0 && votedText !== "-" ? votedText.split("-").join("/") : null;
 				} catch { vn.castDate = null; }
-				
+
 				try {
-					let vote = entries[i].getElementsByClassName("tc_vote")[0].getElementsByClassName("elm_dd")[0].getElementsByTagName("a")[0];
-					vote.getElementsByTagName("span")[0].remove();
-					vote = vote.innerText;
-					
-					if (vote.indexOf('\n') > 0)
-						vn.vote = vote.substr(0, vote.indexOf('\n'));
-					else
-						vn.vote = vote;
-					
-					vn.vote += "/10";
+					let voteCell = entries[i].getElementsByClassName("tc_vote")[0];
+					let voteText = "";
+					try {
+						let voteLink = voteCell.getElementsByClassName("elm_dd")[0].getElementsByTagName("a")[0];
+						let voteIcon = voteLink.getElementsByTagName("span")[0];
+						if (voteIcon)
+							voteIcon.remove();
+						voteText = voteLink.innerText;
+					} catch {
+						voteText = voteCell ? voteCell.innerText : "";
+					}
+					voteText = (voteText || "").trim().split("\n")[0].trim();
+					vn.vote = voteText.length > 0 && voteText !== "-" ? (voteText.endsWith("/10") ? voteText : voteText + "/10") : null;
 				} catch { vn.vote = null; }
-				
+
 				try {
-					let rating = entries[i].getElementsByClassName("tc_rating")[0];
-					rating.getElementsByClassName("grayedout")[0].remove();
-					vn.rating = rating.innerText;
+					let ratingCell = entries[i].getElementsByClassName("tc_rating")[0];
+					if (ratingCell) {
+						let gray = ratingCell.getElementsByClassName("grayedout")[0];
+						if (gray)
+							gray.remove();
+						vn.rating = (ratingCell.innerText || "").trim() || null;
+					} else {
+						vn.rating = null;
+					}
 				} catch { vn.rating = null; }
-                
+
 				vn.comment = null;
 				vn.wishstatus = false;
-                
 
-                // We get the VN id from the url the item links to
-                let urlParts = entries[i].getElementsByClassName("tc_title")[0].getElementsByTagName("a")[0].href.split("/");
-                vn.id = urlParts[urlParts.length - 1];
-                vn.id = vn.id.substring(1, vn.id.length);
+				let urlParts = titleAnchor.href.split("/");
+				vn.id = urlParts[urlParts.length - 1];
+				vn.id = vn.id.substring(1, vn.id.length);
 
-                // If someone has all releases of a VN, there will be another element that we need to go through
-                if (vn.releases != null && entries[i].getElementsByClassName("tc1")[0].getElementsByTagName("b").length > 0) {
-                    vn.releases = entries[i].getElementsByClassName("tc1")[0].getElementsByTagName("b")[0].innerHTML;
-                }
+				let tc1 = entries[i].getElementsByClassName("tc1")[0];
+				if (vn.releases != null && tc1 && tc1.getElementsByTagName("b").length > 0) {
+					vn.releases = tc1.getElementsByTagName("b")[0].innerHTML;
+				}
 
-                // If someone added a comment to a VN, there's yet another element
-                if (entries[i].getElementsByClassName("tc_title")[0].getElementsByClassName("grayedout").length > 0) {
-                    vn.comment = entries[i].getElementsByClassName("tc_title")[0].getElementsByClassName("grayedout")[0].innerHTML;
-                }
+				if (titleCell.getElementsByClassName("grayedout").length > 0) {
+					vn.comment = titleCell.getElementsByClassName("grayedout")[0].innerHTML;
+				} else {
+					let notes = titleCell.querySelector("small[id^='ulist_notes_']");
+					if (notes && notes.innerText.trim().length > 0)
+						vn.comment = notes.innerText.trim();
+				}
 
-                if (vn.status != null && vn.status.indexOf("Wishlist-") >= 0) {
-                    vn.status = vn.status.substr(vn.status.indexOf("Wishlist-") + 9).split(' ')[0].split(',');
-                    vn.wishstatus = true;
-                }
+				if (vn.status != null && vn.status.indexOf("Wishlist-") >= 0) {
+					vn.status = vn.status.substr(vn.status.indexOf("Wishlist-") + 9).split(' ')[0].split(',');
+					vn.wishstatus = true;
+				}
 
                 // Build the entry
                 scope.builder.buildEntryList(vn.id, vn.englishTitle, vn.japaneseTitle, vn.status, vn.releases, vn.rating, vn.comment, vn.wishstatus, vn.vote, vn.castDate, scope.preferences.getBigMode());
@@ -395,11 +430,18 @@ class MainController {
         }
 		
 		
-		if (scope.preferences.getQueryMode() && scope.preferences.getAsync(scope.getPage())) {
-			scope.processVNListMulti(scope.VNList, skipDetails, scope.preferences.getQueryConcurrency());
-		} else {
-			scope.processVNList(scope.VNList, skipDetails);
-		}
+        const startProcessing = () => {
+            if (scope.preferences.getQueryMode() && scope.preferences.getAsync(scope.getPage())) {
+                scope.processVNListMulti(scope.VNList, skipDetails, scope.preferences.getQueryConcurrency());
+            } else {
+                scope.processVNList(scope.VNList, skipDetails);
+            }
+        };
+        if (!skipDetails && typeof(scope.assets.prefetch) === "function") {
+            scope.assets.prefetch(scope.VNList.map((vn) => vn.id), startProcessing);
+        } else {
+            startProcessing();
+        }
     }
 
     /// --------------------------------
@@ -454,11 +496,18 @@ class MainController {
             }
         }
 		
-		if (scope.preferences.getQueryMode() && scope.preferences.getAsync(scope.getPage())) {
-			scope.processVNListMulti(scope.VNList, skipDetails, scope.preferences.getQueryConcurrency());
-		} else {
-			scope.processVNList(scope.VNList, skipDetails);
-		}
+        const startProcessing = () => {
+            if (scope.preferences.getQueryMode() && scope.preferences.getAsync(scope.getPage())) {
+                scope.processVNListMulti(scope.VNList, skipDetails, scope.preferences.getQueryConcurrency());
+            } else {
+                scope.processVNList(scope.VNList, skipDetails);
+            }
+        };
+        if (!skipDetails && typeof(scope.assets.prefetch) === "function") {
+            scope.assets.prefetch(scope.VNList.map((vn) => vn.id), startProcessing);
+        } else {
+            startProcessing();
+        }
     }
 	
 	processVNListMulti(VNList, skipDetails, concurrency){
@@ -606,19 +655,28 @@ class MainController {
     /// Returns which page we're on; list, votes or wish.
     /// -------------------------------------------------
     getPage() {
-        let urlParts = window.location.toString().split("/");
+        let urlParts = window.location.toString().split('/');
         let lastPart = urlParts[urlParts.length - 1];
-        if (lastPart.startsWith("ulist?")) {
-            lastPart = lastPart.split('?')[1].split('=')[0]
+        if (lastPart.startsWith('ulist?')) {
+            let params = new URLSearchParams(window.location.search);
+            if (params.get('wishlist') === '1')
+                return 'wishlist';
+            if (params.get('votes') === '1')
+                return 'votes';
+            if (params.get('vnlist') === '1')
+                return 'vnlist';
+            let labels = (params.get('l') || '').split(',').map((value) => value.trim());
+            if (labels.includes('5'))
+                return 'wishlist';
+            return 'vnlist';
         }
-        if (urlParts.length >= 4 && urlParts[3][0] == "v") {
-            return "browse";
+        if (urlParts.length >= 4 && urlParts[3][0] == 'v') {
+            return 'browse';
         }
         // We don't need any url parameters in it
-        if (lastPart.indexOf("?") > -1) {
-            lastPart = lastPart.substring(0, lastPart.indexOf("?"));
+        if (lastPart.indexOf('?') > -1) {
+            lastPart = lastPart.substring(0, lastPart.indexOf('?'));
         }
-
         return lastPart;
     }
 }

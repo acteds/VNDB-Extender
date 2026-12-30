@@ -202,7 +202,7 @@ class BuildController {
 		 if (rating != null)
 			Lines++;		
 		
-		if (releases.trim() == "0/0" && Lines > 3){
+		if (releases != null && releases.trim() == "0/0" && Lines > 3){
 			releases = null;
 			Lines--;
 		}

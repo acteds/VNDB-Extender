@@ -25,6 +25,8 @@ class Query {
 				throw new Error("Invalid HTTP Response");
 			return rsp;
 		} catch (ex){
+			if (ex && (ex.status === 404 || ex.status === 403))
+				throw ex;
 			if (typeof(tries) === "undefined" || tries === null)
 				return await Query.getUrl(url, 2);
 			if (tries >= 0)
@@ -104,6 +106,8 @@ class Query {
 				return await Query.getUrl("https://query.vndb.org/statement-results/" + StatementID + ".json");
 			}
 		} catch (ex) {
+			if (ex && (ex.status === 404 || ex.status === 403))
+				return undefined;
 			if (typeof(tries) === "undefined" || tries === null)
 				return await Query.direct(query, 2);
 			if (tries >= 0)
